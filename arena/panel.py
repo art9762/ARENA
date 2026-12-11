@@ -42,6 +42,25 @@ def _error(message: str, status: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status, headers=_API_HEADERS)
 
 
+async def read_payload(request: Request, origin: str, *, limit: int = 4096) -> dict | Response:
+    if request.headers.get("origin") != origin:
+        return _error("Недопустимый адрес запроса.", 403)
+    if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+        return _error("Ожидается JSON.", 415)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            return _error("Запрос слишком велик.", 413)
+        body.extend(chunk)
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return _error("Некорректный запрос.", 400)
+    if not isinstance(payload, dict):
+        return _error("Некорректный запрос.", 400)
+    return payload
+
+
 class OperatorPanel:
     def __init__(self, store: Store, token: str, origin: str):
         if not _TOKEN.fullmatch(token):
@@ -54,7 +73,7 @@ class OperatorPanel:
 
     def routes(self) -> list:
         return [
-            Route("/", self.page),
+            Route("/panel", self.page),
             Route("/panel/connect", self.connect),
             Route("/panel/assets/{name}", self.asset),
             Route("/panel/api/state", self.state),
@@ -105,24 +124,12 @@ class OperatorPanel:
         return response
 
     async def action(self, request: Request) -> Response:
-        if request.headers.get("origin") != self.origin:
-            return _error("Недопустимый адрес запроса.", 403)
-        if request.headers.get("content-type", "").partition(";")[0] != "application/json":
-            return _error("Ожидается JSON.", 415)
+        payload = await read_payload(request, self.origin)
+        if isinstance(payload, Response):
+            return payload
         action = request.path_params["action"]
         if action != "login" and not self._authorized(request):
             return _error("Войдите с ключом оператора.", 401)
-        body = bytearray()
-        async for chunk in request.stream():
-            if len(body) + len(chunk) > 4096:
-                return _error("Запрос слишком велик.", 413)
-            body.extend(chunk)
-        try:
-            payload = json.loads(body)
-        except (ValueError, RecursionError):
-            return _error("Некорректный запрос.", 400)
-        if not isinstance(payload, dict):
-            return _error("Некорректный запрос.", 400)
 
         if action == "login":
             token = payload.get("token")

@@ -1,12 +1,16 @@
 """Run a participant's shell commands in a private, resource-limited Linux container."""
 
 import asyncio
-import fcntl
 import json
 import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 IMAGE = "alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
 COMMAND_SECONDS = 10
@@ -43,11 +47,18 @@ def _exclusive(name):
     # Shared by MCP workers and the admin command under the service account.
     directory = Path.home() / ".cache" / "arena" / "locks"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (directory / name).open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise WorkspaceError("Another workspace operation is in progress") from None
+    with (directory / name).open("a+b") as lock:
+        if os.name == "nt":
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise WorkspaceError("Another workspace operation is in progress") from None
+        else:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise WorkspaceError("Another workspace operation is in progress") from None
         yield
 
 

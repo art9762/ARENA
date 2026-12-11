@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -104,12 +103,15 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 await ws._inspect(self.name, self.labels)
 
     async def test_output_reader_and_deadline_using_local_fixture(self):
-        root = self.enterContext(tempfile.TemporaryDirectory())
-        fake = Path(root) / "docker"
-        self.enterContext(patch.dict(os.environ, {"PATH": root}))
-        fake.write_text(f"#!{sys.executable}\nimport sys,time\n" +
-                        "time.sleep(float(sys.argv[1]))\nprint('x' * int(sys.argv[2]))")
-        fake.chmod(0o700)
+        spawn = asyncio.create_subprocess_exec
+
+        async def fixture(executable, *args, **kwargs):
+            self.assertEqual(executable, "docker")
+            source = ("import sys,time; time.sleep(float(sys.argv[1])); "
+                      "sys.stdout.buffer.write(b'x' * int(sys.argv[2]) + b'\\n')")
+            return await spawn(sys.executable, "-c", source, *args, **kwargs)
+
+        self.enterContext(patch.object(asyncio, "create_subprocess_exec", fixture))
         self.assertEqual(await ws._docker("0", "1"), (0, b"x\n"))
         with self.assertRaises(ws._OutputLimit) as caught:
             await ws._docker("0", "1000000", limit=20)

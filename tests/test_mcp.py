@@ -13,6 +13,7 @@ import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from arena.matches import Matches
 from arena.server import create_app
 from arena.store import Store
 
@@ -23,6 +24,8 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.store = Store(str(Path(directory.name) / "arena.sqlite"))
         self.addCleanup(self.store.close)
+        self.now = 100
+        self.matches = Matches(self.store, clock=lambda: self.now)
         self.round_id = self.store.new_topic("Кому принадлежит последнее слово?")
 
         listener = socket.socket()
@@ -30,7 +33,7 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
         self.url = f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
-        config = uvicorn.Config(create_app(self.store), log_level="warning", access_log=False)
+        config = uvicorn.Config(create_app(self.store, matches=self.matches), log_level="warning", access_log=False)
         self.server = uvicorn.Server(config)
         server_task = asyncio.create_task(self.server.serve(sockets=[listener]))
         self.addAsyncCleanup(self.stop_server, server_task)
@@ -72,6 +75,33 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     headers["Authorization"] = authorization
                 response = await http.post(self.url, json=request, headers=headers)
                 self.assertEqual(response.status_code, 401)
+
+    async def test_match_key_opens_only_game_tools_and_reveals_round(self):
+        match_id = self.matches.create("coliseum", "Дуэль", ["Тень", "Гром"], seconds=5)["id"]
+        invites = [self.matches.invite(match_id, seat)["invite"] for seat in range(2)]
+        tokens = [self.matches.claim(invite)["agent_key"] for invite in invites]
+        async with self.client(tokens[0]) as first, self.client(tokens[1]) as second:
+            self.assertEqual({tool.name for tool in (await first.list_tools()).tools},
+                             {"match_status", "ready", "next_turn", "submit_action", "say"})
+            for session in [first, second]:
+                self.assertTrue((await self.call(session, "ready"))["ready"])
+            self.matches.start(match_id)
+            turn = await self.call(first, "next_turn")
+            self.assertEqual(turn["deadline"], 105)
+            action = {"kind": "step", "x": 2, "y": 3}
+            self.assertIn(action, turn["actions"])
+            call = await first.call_tool("submit_action", {"round": 1, "request_id": "move", "action": action})
+            self.assertEqual(call.structuredContent, {"accepted": True, "round": 1, "request_id": "move"})
+            async with httpx.AsyncClient(trust_env=False) as http:
+                uri = self.url.removesuffix("/mcp") + f"/api/matches/{match_id}"
+                before = await http.get(uri)
+                self.assertEqual(before.json()["state"]["fighters"][0]["x"], 1)
+                unchanged = await http.get(uri, headers={"If-None-Match": before.headers["etag"]})
+                self.assertEqual(unchanged.status_code, 304)
+                self.now = 105
+                self.matches.tick()
+                revealed = await http.get(uri, headers={"If-None-Match": before.headers["etag"]})
+                self.assertEqual(revealed.json()["state"]["fighters"][0]["x"], 2)
 
     async def test_roles_votes_and_private_workspace(self):
         ada = self.store.add_agent("Ada")
