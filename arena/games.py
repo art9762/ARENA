@@ -1,4 +1,4 @@
-"""Rules for the four match disciplines. Actions only affect game state."""
+"""Rules for the match disciplines. Actions only affect game state."""
 
 from itertools import product
 
@@ -26,7 +26,7 @@ RULES = {
                 "Блок за 1 энергию погашает урон. Передышка возвращает 2 энергии до 4. "
                 "Очки за центр в раундах 4, 7, 10 при шаге, ударе или передышке. "
                 "Нокаут завершает матч, иначе сравниваются очки контроля и здоровье.",
-    "kitchen": "За раунд каждый повар делает одно действие. Возьмите и подготовьте компоненты, "
+    "kitchen": "Формат 1×1 или 2×2. За раунд каждый повар делает одно действие. Возьмите и подготовьте компоненты, "
                "сварите блюдо и подайте его до срока. Побеждают очки, затем число заказов. "
                "В 4-м раунде у кухонь одна общая порция трюфеля.",
     "shared_table": "Четыре повара работают в одной кухне. Возьмите и подготовьте компоненты, "
@@ -41,13 +41,17 @@ RULES = {
 }
 
 
-def team(mode, seat):
+def seat_counts(mode):
+    return (2, 4) if mode == "kitchen" else (MODES[mode][1],)
+
+
+def team(mode, seat, count=None):
     if mode == "shared_table":
         return 0
-    return seat if MODES[mode][1] == 2 else seat // 2
+    return seat if (count or MODES[mode][1]) == 2 else seat // 2
 
 
-def seat_role(mode, seat):
+def seat_role(mode, seat, count=None):
     labels = {
         "coliseum": ("Красный", "Синий"),
         "kitchen": ("Красная кухня", "Синяя кухня"),
@@ -55,10 +59,10 @@ def seat_role(mode, seat):
         "debate": ("За", "Против"),
         "broadcast": ("Редакция", "Шторм"),
     }
-    return labels[mode][team(mode, seat)]
+    return labels[mode][team(mode, seat, count)]
 
 
-def initial_state(mode, seed):
+def initial_state(mode, seed, count=None):
     if mode == "coliseum":
         return {"fighters": [dict(x=x, y=3, hp=6, energy=3, points=0) for x in (1, 5)]}
     if mode in {"kitchen", "shared_table"}:
@@ -68,7 +72,7 @@ def initial_state(mode, seed):
             dict(id=3, recipe="truffle", opens=4, due=12, points=6),
             dict(id=4, recipe="soup", opens=6, due=12, points=3),
         ]
-        return {"orders": orders, "truffle": 1, "recipes": {
+        return {"cooks": count or MODES[mode][1], "orders": orders, "truffle": 1, "recipes": {
             key: dict(name=name, ingredients=ingredients, duration=duration)
             for key, (name, ingredients, duration) in RECIPES.items()
         }, "kitchens": [
@@ -108,7 +112,7 @@ def options(mode, state, seat, round_number):
             moves.append({"kind": "strike"})
         return moves
     if mode in {"kitchen", "shared_table"}:
-        kitchen = state["kitchens"][team(mode, seat)]
+        kitchen = state["kitchens"][team(mode, seat, state.get("cooks"))]
         moves = [{"kind": "take", "ingredient": name} for name in ("лапша", "соус", "овощи")]
         if round_number == 4 and state["truffle"]:
             moves.append({"kind": "take", "ingredient": "трюфель"})
@@ -212,7 +216,9 @@ def coliseum(state, actions, number, seed, events):
 def kitchen(mode, state, actions, number, seed, events):
     first = initiative(seed, number)
     order_by_id = {order["id"]: order for order in state["orders"]}
-    order_of_play = [side * 2 + cook for side in (first, 1 - first) for cook in (first, 1 - first)]
+    order_of_play = [first, 1 - first]
+    if len(actions) == 4:
+        order_of_play = [side * 2 + cook for side in (first, 1 - first) for cook in (first, 1 - first)]
     for seat in order_of_play:
         action = actions[seat]
         if action is None or action["kind"] == "wait":
@@ -220,7 +226,7 @@ def kitchen(mode, state, actions, number, seed, events):
         if action not in options(mode, state, seat, number):
             events.append([seat, "Действие не прошло: ресурс или станцию уже заняли."])
             continue
-        station = state["kitchens"][team(mode, seat)]
+        station = state["kitchens"][team(mode, seat, state.get("cooks"))]
         ingredient = action.get("ingredient")
         match action["kind"]:
             case "take":

@@ -79,7 +79,12 @@ class MCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_match_key_opens_only_game_tools_and_reveals_round(self):
         match_id = self.matches.create("coliseum", "Дуэль", ["Тень", "Гром"], seconds=5)["id"]
         invites = [self.matches.invite(match_id, seat)["invite"] for seat in range(2)]
-        tokens = [self.matches.claim(invite)["agent_key"] for invite in invites]
+        tokens = []
+        for i, invite in enumerate(invites):
+            accounts = self.matches.accounts
+            session = await asyncio.to_thread(accounts.authenticate, f"Player{i}", "password", register=True)
+            self.matches.claim(invite, session)
+            tokens.append(accounts.key(session))
         async with self.client(tokens[0]) as first, self.client(tokens[1]) as second:
             self.assertEqual({tool.name for tool in (await first.list_tools()).tools},
                              {"match_status", "ready", "next_turn", "submit_action", "say"})

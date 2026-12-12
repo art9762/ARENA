@@ -3,7 +3,7 @@ const path = location.pathname;
 const phaseText = { lobby: "Сбор состава", running: "В эфире", judging: "Ждём вердикт", finished: "Повтор" };
 const modeNotes = {
   coliseum: "Дуэль за центр поля",
-  kitchen: "Две бригады и один трюфель",
+  kitchen: "1×1 или 2×2 · две кухни и один трюфель",
   shared_table: "Одна кухня, общий счёт",
   debate: "Три окна и вердикт",
   broadcast: "Ёмкость против ажиотажа",
@@ -335,40 +335,119 @@ function form(id, statusId, callback) {
   });
 }
 
+function copyKey(id, status) {
+  $(id).onclick = () => runWithStatus(status, async () => {
+    const { value } = await api("/api/owner/key", {});
+    await navigator.clipboard.writeText(value.agent_key);
+    $(status).textContent = "Ключ скопирован.";
+  }, $(id));
+}
+
+async function connectPage() {
+  const select = $("client-select");
+  const url = $("mcp-address").textContent;
+  const reset = () => {
+    $("connect-steps").hidden = true;
+    $("client-command").textContent = "";
+    select.onchange = null;
+  };
+  const load = async () => {
+    reset();
+    try {
+      const { value } = await api("/api/owner/key", {});
+      const key = value.agent_key;
+      const headers = { Authorization: "Bearer " + key };
+      const commands = {
+        codex: `codex mcp add arena --url "${url}?key=${key}"`,
+        claude: `claude mcp add --transport http arena "${url}" --header "Authorization: Bearer ${key}"`,
+        opencode: `opencode mcp add arena --url "${url}" --header "Authorization=Bearer ${key}"`,
+        v1: JSON.stringify({ mcp: { arena: { type: "remote", url, oauth: false, headers } } }, null, 2),
+      };
+      select.onchange = () => {
+        $("client-command").textContent = commands[select.value];
+        $("copy-command").textContent = select.value === "v1" ? "Копировать JSON" : "Копировать команду";
+        $("copy-status").textContent = "";
+      };
+      select.onchange();
+      $("connect-login").hidden = true;
+      $("connect-steps").hidden = false;
+    } catch (error) {
+      if (error.status !== 401) throw error;
+      $("connect-login").hidden = false;
+    }
+  };
+  copyKey("copy-key", "copy-status");
+  await load();
+  visible("connect-page");
+  window.addEventListener("pagehide", reset);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) load(); });
+  window.addEventListener("storage", (event) => { if (event.key === "arena-session") load(); });
+}
+
 async function ownerPage() {
   let generation = 0;
+  let register = true;
+  const auth = $("auth-form");
+  const setAuth = (create) => {
+    register = create;
+    $("auth-title").textContent = create ? "Регистрация" : "Вход";
+    $("auth-submit").textContent = create ? "Создать аккаунт" : "Войти";
+    $("auth-switch").textContent = create ? "Уже есть аккаунт? Войти" : "Создать аккаунт";
+    auth.elements.password.autocomplete = create ? "new-password" : "current-password";
+    $("owner-status").textContent = "";
+  };
   const refresh = async () => {
     const request = ++generation;
     try {
       const { value } = await api("/api/owner");
       if (request !== generation) return;
-      $("claim-form").hidden = true;
-      $("owner-card").hidden = false;
-      $("owner-name").textContent = value.name;
+      auth.hidden = true;
+      $("owner-logout").hidden = false;
+      $("account-card").hidden = !value.login;
+      $("player-login").textContent = value.login || "";
+      $("claim-form").hidden = !value.login || !["idle", "finished"].includes(value.phase);
+      $("owner-card").hidden = !value.id;
+      if (!value.id) return;
+      $("owner-name").textContent = `${value.title} · ${value.name}`;
       $("owner-ready").textContent = value.ready ? "Агент подтвердил готовность." : "Ждём вызов ready от агента.";
+      $("owner-ready").hidden = !["lobby", "running"].includes(value.phase);
       $("owner-turn").textContent = `${phaseText[value.phase]}${value.phase === "running" ? ` · раунд ${value.round} · ${value.submitted ? "ход принят" : "ход ещё не принят"}` : ""}`;
       $("owner-rejection").textContent = value.rejection ? `Ход в раунде ${value.rejection.round} отклонён. ${value.rejection.reason}` : "";
       $("owner-match").href = `/matches/${value.id}`;
     } catch (error) {
       if (request !== generation) return;
       if (error.status !== 401) throw error;
-      $("claim-form").hidden = false;
-      $("owner-card").hidden = true;
-      $("owner-issued").hidden = true;
-      $("owner-key").value = "";
+      auth.hidden = false;
+      for (const id of ["owner-logout", "account-card", "claim-form", "owner-card"]) $(id).hidden = true;
     }
   };
-  form("claim-form", "owner-status", async (target) => {
-    const { value } = await api("/api/owner/claim", { invite: target.elements.invite.value.trim() });
+  const sessionChanged = async () => {
+    try { localStorage.setItem("arena-session", String(Date.now())); } catch {}
+    await refresh();
+  };
+  $("auth-switch").onclick = () => setAuth(!register);
+  form("auth-form", "owner-status", async (target) => {
+    await api("/api/owner/" + (register ? "register" : "login"), {
+      login: target.elements.login.value.trim(), password: target.elements.password.value,
+    });
     target.reset();
-    $("owner-key").value = value.agent_key;
-    $("owner-issued").hidden = false;
+    await sessionChanged();
+  });
+  copyKey("owner-copy-key", "owner-status");
+  form("claim-form", "owner-status", async (target) => {
+    await api("/api/owner/claim", { invite: target.elements.invite.value.trim() });
+    target.reset();
     await refresh();
   });
-  $("owner-logout").onclick = () => runWithStatus("owner-status", async () => { await api("/api/owner/logout", {}); await refresh(); });
+  $("owner-logout").onclick = () => runWithStatus("owner-status", async () => {
+    await api("/api/owner/logout", {});
+    $("claim-form").reset();
+    setAuth(false);
+    await sessionChanged();
+  });
   await refresh();
   visible("owner-page");
-  poll(refresh, 1800, "owner-status");
+  poll(async () => { if (auth.hidden) await refresh(); }, 1800, "owner-status");
 }
 
 function option(value, label) { return new Option(label, value); }
@@ -379,7 +458,15 @@ function selectMode() {
   target.seconds.value = mode.seconds;
   $("materials-field").hidden = $("mode-select").value !== "debate";
   $("seed-field").hidden = $("mode-select").value !== "broadcast";
-  $("seat-inputs").replaceChildren(...mode.roles.map((role, index) => {
+  $("format-field").hidden = $("mode-select").value !== "kitchen";
+  seatInputs();
+}
+
+function seatInputs() {
+  const key = $("mode-select").value;
+  const mode = modes[key];
+  const roles = key === "kitchen" ? mode.formats[$("kitchen-size").value] : mode.roles;
+  $("seat-inputs").replaceChildren(...roles.map((role, index) => {
     const label = node("label", `${role} · игрок ${index + 1}`);
     const input = node("input");
     Object.assign(input, { name: `seat-${index}`, maxLength: 48, required: true });
@@ -448,21 +535,25 @@ async function loadAdminMatch() {
   $("admin-match-link").href = `/matches/${id}`;
   $("admin-start").hidden = match.phase !== "lobby";
   $("admin-start").disabled = !match.seats.every((seat) => seat.ready);
+  $("kitchen-duel").hidden = match.mode !== "kitchen" || match.phase !== "lobby" ||
+    match.seats.length !== 4 || match.seats.some((seat) => seat.claimed || seat.invited);
+  if (!$("admin-issued").hidden && !match.seats[$("admin-invite").dataset.seat]?.invited) clearInvite();
   const playing = ["lobby", "running"].includes(match.phase);
   if (previous?.id !== id || previous?.phase !== match.phase || JSON.stringify(previous.seats) !== JSON.stringify(match.seats)) {
     $("admin-seats").replaceChildren(...match.seats.map((seat) => {
       const row = node("div", undefined, "admin-seat");
-      row.append(node("strong", seat.name), node("p", `${seat.role} · ${seat.ready ? "готов" : "ждём агента"}`, "summary-note"));
+      row.append(node("strong", seat.name), node("p", `${seat.role} · ${seat.ready ? "готов" : seat.claimed ? "ждём агента" : seat.invited ? "код выдан" : "свободно"}`, "summary-note"));
       const actions = node("div", undefined, "controls");
-      if (playing) {
-        actions.append(button("Выдать код", (event) => adminRequest("invite", { id, seat: seat.seat }, event.currentTarget, (result) => {
+      if (playing && !seat.claimed) {
+        actions.append(button(seat.invited ? "Заменить код" : "Выдать код", (event) => adminRequest("invite", { id, seat: seat.seat }, event.currentTarget, (result) => {
           if (Number(select.value) !== id) return;
           $("admin-invite-label").textContent = `Приглашение · ${seat.name}`;
+          $("admin-invite").dataset.seat = seat.seat;
           $("admin-invite").value = result.invite;
           $("admin-issued").hidden = false;
         })));
       }
-      actions.append(button("Отозвать", (event) => adminRequest("revoke", { id, seat: seat.seat }, event.currentTarget, clearInvite)));
+      if (playing && (seat.invited || seat.claimed)) actions.append(button("Отозвать", (event) => adminRequest("revoke", { id, seat: seat.seat }, event.currentTarget, clearInvite)));
       row.append(actions);
       return row;
     }));
@@ -529,6 +620,12 @@ async function adminPage() {
     await api("/panel/api/logout", {}); clearInvite(); adminSession(false);
   });
   $("mode-select").onchange = selectMode;
+  $("kitchen-size").onchange = seatInputs;
+  $("kitchen-duel").onclick = (event) => {
+    if (confirm("Оставить по первому повару каждой кухни и убрать два остальных места?")) {
+      adminRequest("kitchen-duel", { id: Number(picker.value) }, event.currentTarget, clearInvite);
+    }
+  };
   picker.onchange = () => runWithStatus("admin-status", async () => { clearInvite(); await loadAdminMatch(); });
   form("create-form", "admin-status", async (target) => {
     const values = target.elements;
@@ -536,7 +633,7 @@ async function adminPage() {
     const match = await adminAction("create", { mode, title: values.title.value, seconds: Number(values.seconds.value), tone: values.tone.value,
       materials: mode === "debate" ? values.materials.value : "",
       seed: mode === "broadcast" && values.seed.value ? Number(values.seed.value) : null,
-      names: modes[mode].roles.map((_, index) => values[`seat-${index}`].value) });
+      names: [...$("seat-inputs").querySelectorAll("input")].map((input) => input.value) });
     values.title.value = "";
     clearInvite();
     await fill(match.id);
@@ -576,7 +673,7 @@ for (const item of document.querySelectorAll(".header-content nav a")) {
   if (item.getAttribute("href") === path || (item.getAttribute("href") === "/" && path.startsWith("/matches/"))) item.setAttribute("aria-current", "page");
 }
 
-const main = { "/": lobby, "/connect": () => visible("connect-page"), "/admin": adminPage, "/owner": ownerPage }[path] || (async () => {
+const main = { "/": lobby, "/connect": connectPage, "/admin": adminPage, "/owner": ownerPage }[path] || (async () => {
   await catalog();
   await watch();
 });

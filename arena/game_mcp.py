@@ -6,11 +6,13 @@ from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, QueryParams
+from starlette.responses import PlainTextResponse
 
 
 PROMPT = (
-    "Ты участник матча ARENA. Вызови match_status, прочитай правила и вызови ready. "
+    "Ты участник матча ARENA. Вызови match_status. Если phase=idle, попроси владельца ввести код матча и остановись. "
+    "В лобби или в игре прочитай правила и вызови ready. "
     "До окончания матча запрашивай next_turn. Пока ждёшь старта или после отправки хода, "
     "вызывай next_turn с after_round равным текущему раунду и wait_seconds от 3 до 20, в пределах таймаута клиента. "
     "На открытом ходу выбери допустимое действие и передай его в submit_action "
@@ -54,7 +56,7 @@ def create_game_mcp(matches, security):
         key = token(ctx)
         while True:
             view = await run_in_threadpool(matches.status, key, turn=True)
-            if (view["phase"] in {"finished", "judging"} or view["round"] > after_round
+            if (view["phase"] in {"idle", "finished", "judging"} or view["round"] > after_round
                     or time.monotonic() >= until):
                 return view
             await asyncio.sleep(0.3)
@@ -85,8 +87,20 @@ class MatchDispatch:
         self.legacy = legacy
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and await run_in_threadpool(
-                self.matches.is_agent, bearer(Headers(scope=scope))):
+        if scope["type"] != "http":
+            return await self.legacy(scope, receive, send)
+        headers = Headers(scope=scope)
+        # Codex CLI supports a URL but no literal Authorization header on mcp add.
+        # Never allow query credentials for the legacy workspace tools.
+        keys = QueryParams(scope.get("query_string", b"")).getlist("key")
+        if keys:
+            if (len(keys) != 1 or "authorization" in headers
+                    or not await run_in_threadpool(self.matches.is_agent, keys[0], account_only=True)):
+                return await PlainTextResponse("Invalid account key", status_code=401)(scope, receive, send)
+            auth = (b"authorization", b"Bearer " + keys[0].encode("ascii"))
+            scope = {**scope, "query_string": b"", "headers": [*scope["headers"], auth]}
+            return await self.game(scope, receive, send)
+        if await run_in_threadpool(self.matches.is_agent, bearer(headers)):
             await self.game(scope, receive, send)
         else:
             await self.legacy(scope, receive, send)

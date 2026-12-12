@@ -5,11 +5,12 @@ import json
 import secrets
 import time
 
-from . import games
-from .store import _TOKEN, _display_name, _integer, _new_token, _text
+from . import accounts, games
+from .accounts import digest
+from .store import _display_name, _integer, _text
 
 
-SCHEMA = """
+SCHEMA = accounts.SCHEMA + """
 CREATE TABLE IF NOT EXISTS matches (
     id INTEGER PRIMARY KEY,
     mode TEXT NOT NULL,
@@ -78,9 +79,16 @@ CREATE TABLE IF NOT EXISTS match_rejections (
 """
 
 
-def digest(token):
-    if isinstance(token, str) and _TOKEN.fullmatch(token):
-        return hashlib.sha256(token.encode("ascii")).digest()
+def _invite_hash(code):
+    # Existing 43-character invitations remain valid.
+    if not isinstance(code, str):
+        return None
+    code = code.strip()
+    if len(code) == 43:
+        return digest(code)
+    code = code.replace("-", "").upper()
+    if len(code) == 12 and code.isascii():
+        return hashlib.sha256(code.encode()).digest()
     return None
 
 
@@ -101,11 +109,22 @@ def _question(db, match_id, number):
     return row[0] if row else None
 
 
-def _seat_key(db, key, column):
-    row = db.execute(f"SELECT * FROM match_seats WHERE {column} = ?", (digest(key),)).fetchone()
+def _agent_seat(db, key):
+    player = db.execute("SELECT id FROM players WHERE agent_key = ?", (key,)).fetchone()
+    if player:
+        return db.execute("SELECT * FROM match_seats WHERE player_id = ?", (player["id"],)).fetchone()
+    # Preserve seats activated before accounts were introduced.
+    row = db.execute("SELECT * FROM match_seats WHERE agent_key = ?", (digest(key),)).fetchone()
     if row is None:
-        raise PermissionError("Ключ игрового места не подошёл.")
+        raise PermissionError("Ключ агента не подошёл.")
     return row
+
+
+def _required_seat(db, key):
+    seat = _agent_seat(db, key)
+    if seat is None:
+        raise ValueError("Сначала введите код матча в аккаунте ARENA.")
+    return seat
 
 
 def _summary(match):
@@ -138,9 +157,12 @@ def _public(db, match):
     number = match["round"]
     submitted = {row[0] for row in db.execute("SELECT DISTINCT seat FROM match_inputs WHERE match_id = ? AND round = ?",
                                               (match_id, number))}
+    rows = _seats(db, match)
     seats = [dict(seat=row["seat"], name=row["name"], ready=bool(row["ready"]),
-                  team=games.team(match["mode"], row["seat"]), role=games.seat_role(match["mode"], row["seat"]),
-                  submitted=row["seat"] in submitted) for row in _seats(db, match)]
+                  claimed=bool(row["player_id"] or row["agent_key"]), invited=bool(row["invite"]),
+                  team=games.team(match["mode"], row["seat"], len(rows)),
+                  role=games.seat_role(match["mode"], row["seat"], len(rows)),
+                  submitted=row["seat"] in submitted) for row in rows]
     mode = match["mode"]
     return {**_summary(match), "seed": match["seed"], "seats": seats, "rules": games.RULES[mode],
             "tone": match["tone"],
@@ -164,7 +186,7 @@ def _resolve_round(db, match):
         db.execute("UPDATE match_seats SET misses = ? WHERE match_id = ? AND seat = ?",
                    (misses, match_id, row["seat"]))
         if misses == 3:
-            absent.append(games.team(mode, row["seat"]))
+            absent.append(games.team(mode, row["seat"], len(seats)))
     events, result = games.resolve(mode, state, actions, number, match["seed"])
     phase = "running"
     if mode == "coliseum" and absent:
@@ -186,6 +208,7 @@ class Matches:
     def __init__(self, store, *, clock=time.time):
         self.store = store
         self.clock = clock
+        self.accounts = accounts.Accounts(store, clock)
         with store._transaction(write=True) as db:
             # executescript commits implicitly. Execute each DDL statement inside the writer transaction.
             for statement in filter(str.strip, SCHEMA.split(";")):
@@ -193,23 +216,30 @@ class Matches:
             if "tone" not in {row["name"] for row in db.execute("PRAGMA table_info(matches)")}:
                 db.execute("ALTER TABLE matches ADD COLUMN tone TEXT NOT NULL DEFAULT 'standard'")
 
+            if "player_id" not in {row["name"] for row in db.execute("PRAGMA table_info(match_seats)")}:
+                db.execute("ALTER TABLE match_seats ADD COLUMN player_id INTEGER REFERENCES players(id)")
+            # Keep the last result accessible until the next invitation is accepted.
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS player_seat ON match_seats(player_id)")
+
     def create(self, mode, title, names, *, materials="", seconds=None, seed=None, tone="standard"):
         if not isinstance(mode, str) or mode not in games.MODES:
             raise ValueError("Выберите дисциплину.")
         if tone not in ("standard", "explicit"):
             raise ValueError("Выберите тон эфира.")
-        _, count, _, default_seconds = games.MODES[mode]
+        _, _, _, default_seconds = games.MODES[mode]
         title = _text(title, "Название", 120, single_line=True)
         materials = _text(materials, "Материалы", 2400, single_line=False) if materials != "" else ""
-        if not isinstance(names, list) or len(names) != count:
-            raise ValueError(f"Для этой дисциплины нужно {count} места.")
+        counts = games.seat_counts(mode)
+        if not isinstance(names, list) or len(names) not in counts:
+            raise ValueError("Допустимое число участников — " + " или ".join(map(str, counts)) + ".")
+        count = len(names)
         names = [_display_name(name) for name in names]
         if len({name.casefold() for name in names}) != count:
             raise ValueError("Имена участников должны различаться.")
         seconds = default_seconds if seconds is None else _integer(seconds, "длительность раунда", 1, 300)
         seed = secrets.randbelow(2**31) if seed is None else _integer(seed, "жребий", 0, 2**31 - 1)
         with self.store._transaction(write=True) as db:
-            state = games.initial_state(mode, seed)
+            state = games.initial_state(mode, seed, count)
             match_id = db.execute("INSERT INTO matches(mode,title,materials,seed,seconds,state,tone) VALUES (?,?,?,?,?,?,?)",
                                   (mode, title, materials, seed, seconds, json.dumps(state), tone)).lastrowid
             db.executemany("INSERT INTO match_seats(match_id,seat,name) VALUES (?,?,?)",
@@ -217,40 +247,71 @@ class Matches:
             _record(db, match_id, 0, state, [])
         return {"id": match_id}
 
+    def kitchen_duel(self, match_id):
+        with self.store._transaction(write=True) as db:
+            match = _match(db, match_id)
+            rows = _seats(db, match)
+            if (match["mode"] != "kitchen" or match["phase"] != "lobby" or len(rows) != 4
+                    or any(row["invite"] or row["agent_key"] or row["player_id"] for row in rows)):
+                raise ValueError("Переключить можно только пустую кухню 2×2 без выданных кодов.")
+            # Keep one cook from each side, with consecutive indices for the round engine.
+            db.execute("DELETE FROM match_seats WHERE match_id = ? AND seat IN (1, 3)", (match_id,))
+            db.execute("UPDATE match_seats SET seat = 1 WHERE match_id = ? AND seat = 2", (match_id,))
+            state = json.dumps(games.initial_state("kitchen", match["seed"], 2))
+            db.execute("UPDATE matches SET state = ? WHERE id = ?", (state, match_id))
+            db.execute("UPDATE match_history SET state = ? WHERE match_id = ? AND round = 0", (state, match_id))
+        return {"ok": True}
+
     def invite(self, match_id, seat, *, revoke=False):
         with self.store._transaction(write=True) as db:
             match = _match(db, match_id)
-            seat = _integer(seat, "место", 0, games.MODES[match["mode"]][1] - 1)
+            rows = _seats(db, match)
+            seat = _integer(seat, "место", 0, len(rows) - 1)
             if not revoke and match["phase"] in {"finished", "judging"}:
                 raise ValueError("Матч уже закрыт для новых подключений.")
-            token, token_hash = (None, None) if revoke else _new_token()
-            db.execute("UPDATE match_seats SET invite = ?, agent_key = NULL, owner_key = NULL, ready = 0 "
-                       "WHERE match_id = ? AND seat = ?", (token_hash, match_id, seat))
+            if not revoke and (rows[seat]["player_id"] or rows[seat]["agent_key"]):
+                raise ValueError("Место занято. Сначала отзовите доступ к месту.")
+            code = None if revoke else secrets.token_hex(6).upper()
+            db.execute("UPDATE match_seats SET invite = ?, player_id = NULL, agent_key = NULL, owner_key = NULL, "
+                       "ready = 0 WHERE match_id = ? AND seat = ?", (_invite_hash(code), match_id, seat))
             db.execute("DELETE FROM match_rejections WHERE match_id = ? AND seat = ?", (match_id, seat))
-            return {"invite": token}
+            return {"invite": "-".join(code[i:i+4] for i in range(0, 12, 4)) if code else None}
 
-    def claim(self, invite):
+    def claim(self, invite, session):
         with self.store._transaction(write=True) as db:
-            seat = _seat_key(db, invite, "invite")
+            player = accounts.player(db, session, self.clock())
+            if not player:
+                raise PermissionError("Войдите в аккаунт.")
+            seat = db.execute("SELECT * FROM match_seats WHERE invite = ?", (_invite_hash(invite),)).fetchone()
+            if not seat:
+                raise ValueError("Код неверный, уже использован или отозван.")
             match = _match(db, seat["match_id"])
             if match["phase"] not in {"lobby", "running"}:
                 raise ValueError("Матч уже закрыт для новых подключений.")
-            owner_key, owner_hash = _new_token()
-            agent_key, agent_hash = _new_token()
-            db.execute("UPDATE match_seats SET invite = NULL, owner_key = ?, agent_key = ? WHERE match_id = ? AND seat = ?",
-                       (owner_hash, agent_hash, seat["match_id"], seat["seat"]))
-            return {"owner_key": owner_key, "agent_key": agent_key, "id": seat["match_id"], "name": seat["name"]}
+            previous = db.execute("SELECT m.phase FROM match_seats s JOIN matches m ON m.id = s.match_id "
+                                  "WHERE s.player_id = ?", (player["id"],)).fetchone()
+            if previous and previous["phase"] != "finished":
+                raise ValueError("Вы уже участвуете в матче. Дождитесь финала или освобождения места.")
+            db.execute("UPDATE match_seats SET player_id = NULL WHERE player_id = ?", (player["id"],))
+            db.execute("UPDATE match_seats SET invite = NULL, player_id = ? WHERE match_id = ? AND seat = ?",
+                       (player["id"], seat["match_id"], seat["seat"]))
+            return {"id": seat["match_id"], "name": seat["name"]}
 
-    def is_agent(self, token):
+    def is_agent(self, token, *, account_only=False):
+        if not digest(token):
+            return False
         with self.store._transaction() as db:
-            return db.execute("SELECT 1 FROM match_seats WHERE agent_key = ?", (digest(token),)).fetchone() is not None
+            if db.execute("SELECT 1 FROM players WHERE agent_key = ?", (token,)).fetchone():
+                return True
+            return not account_only and db.execute(
+                "SELECT 1 FROM match_seats WHERE agent_key = ?", (digest(token),)).fetchone() is not None
 
     def start(self, match_id):
         with self.store._transaction(write=True) as db:
             match = _match(db, match_id)
             if match["phase"] != "lobby":
                 raise ValueError("Матч уже запущен.")
-            if not all(row["ready"] and row["agent_key"] for row in _seats(db, match)):
+            if not all(row["ready"] and (row["player_id"] or row["agent_key"]) for row in _seats(db, match)):
                 raise ValueError("Дождитесь готовности всех мест.")
             db.execute("UPDATE matches SET phase = 'running', round = 1, deadline = ? WHERE id = ?",
                        (self.clock() + match["seconds"], match_id))
@@ -278,11 +339,20 @@ class Matches:
 
     def owner(self, key):
         with self.store._transaction() as db:
-            seat = _seat_key(db, key, "owner_key")
+            player = accounts.player(db, key, self.clock())
+            if player:
+                seat = db.execute("SELECT * FROM match_seats WHERE player_id = ?", (player["id"],)).fetchone()
+                if not seat:
+                    return {"login": player["login"], "phase": "idle"}
+            else:
+                seat = db.execute("SELECT * FROM match_seats WHERE owner_key = ?", (digest(key),)).fetchone()
+                if not seat:
+                    raise PermissionError("Войдите в аккаунт.")
             match = _match(db, seat["match_id"])
             rejection = db.execute("SELECT round, reason FROM match_rejections WHERE match_id = ? AND seat = ?",
                                    (match["id"], seat["seat"])).fetchone()
-            return {"id": match["id"], "name": seat["name"], "ready": bool(seat["ready"]),
+            return {"login": player["login"] if player else None, "title": match["title"],
+                    "id": match["id"], "name": seat["name"], "ready": bool(seat["ready"]),
                     "rejection": dict(rejection) if rejection else None,
                     "phase": match["phase"], "round": match["round"], "submitted": bool(db.execute(
                         "SELECT 1 FROM match_inputs WHERE match_id = ? AND round = ? AND seat = ?",
@@ -290,7 +360,10 @@ class Matches:
 
     def status(self, key, *, turn=False):
         with self.store._transaction() as db:
-            seat = _seat_key(db, key, "agent_key")
+            seat = _agent_seat(db, key)
+            if seat is None:
+                return {"phase": "idle", "round": 0, "actions": [],
+                        "message": "Агент подключён. Введите код матча в аккаунте ARENA."}
             match = _match(db, seat["match_id"])
             view = _public(db, match)
             index, mode, number = seat["seat"], match["mode"], match["round"]
@@ -301,7 +374,7 @@ class Matches:
                     if mode == "debate":
                         view["debate_phase"] = games.DEBATE_PHASES[number - 1]
                     view["public_chat"] = bool(view["question"]) and mode != "debate"
-                    view["team_chat"] = games.MODES[mode][1] > 2
+                    view["team_chat"] = len(view["seats"]) > 2
                     if view["team_chat"]:
                         rows = db.execute("SELECT round, seat, body FROM match_messages WHERE match_id = ? "
                                           "AND round >= ? AND channel = 'team' ORDER BY round, seat",
@@ -316,7 +389,9 @@ class Matches:
 
     def ready(self, key):
         with self.store._transaction(write=True) as db:
-            seat = _seat_key(db, key, "agent_key")
+            seat = _required_seat(db, key)
+            if _match(db, seat["match_id"])["phase"] not in {"lobby", "running"}:
+                raise ValueError("Матч завершён.")
             db.execute("UPDATE match_seats SET ready = 1 WHERE match_id = ? AND seat = ?",
                        (seat["match_id"], seat["seat"]))
         return {"ready": True}
@@ -331,7 +406,7 @@ class Matches:
         request_id = _text(request_id, "Идентификатор запроса", 64, single_line=True)
         rejection = None
         with self.store._transaction(write=True) as db:
-            seat = _seat_key(db, key, "agent_key")
+            seat = _required_seat(db, key)
             match = _match(db, seat["match_id"])
             identity = (match["id"], number, seat["seat"], request_id)
             previous = db.execute("SELECT 1 FROM match_inputs WHERE match_id = ? AND round = ? AND seat = ? "
@@ -358,11 +433,11 @@ class Matches:
     def say(self, key, number, channel, body):
         body = _text(body, "Реплика", 180, single_line=True)
         with self.store._transaction(write=True) as db:
-            seat = _seat_key(db, key, "agent_key")
+            seat = _required_seat(db, key)
             match = _match(db, seat["match_id"])
             self._open(match, number)
             public = channel == "public" and _question(db, match["id"], number) and match["mode"] != "debate"
-            private = channel == "team" and games.MODES[match["mode"]][1] > 2
+            private = channel == "team" and len(_seats(db, match)) > 2
             if not (public or private):
                 raise ValueError("Канал реплик сейчас закрыт.")
             created = db.execute("INSERT OR IGNORE INTO match_messages(match_id,round,seat,channel,body) "
@@ -388,7 +463,7 @@ class Matches:
         with self.store._transaction(write=True) as db:
             match = _match(db, match_id)
             _integer(number, "раунд", 1, games.MODES[match["mode"]][2])
-            _integer(seat, "место", 0, games.MODES[match["mode"]][1] - 1)
+            _integer(seat, "место", 0, len(_seats(db, match)) - 1)
             db.execute("UPDATE match_messages SET hidden = 1 WHERE match_id = ? AND round = ? AND seat = ? "
                        "AND channel = 'public'", (match_id, number, seat))
         return {"ok": True}

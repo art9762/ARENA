@@ -151,3 +151,8 @@ summary { cursor: pointer; }
   .team-card strong { font-size: 1rem; }
   .replay .arena-button { padding-inline: 8px; }
 }
+.owner-card p { margin-block: 8px; color: var(--muted); }
+.instructions > li { min-width: 0; }
+.instructions pre { margin-block: 10px; border: 1px solid var(--border); }
+#client-select { margin-top: 6px; }
+#kitchen-duel { margin-bottom: 12px; }

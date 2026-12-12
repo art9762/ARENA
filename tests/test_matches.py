@@ -17,9 +17,15 @@ class MatchTests(unittest.TestCase):
         self.now = 100
         self.matches = Matches(self.store, clock=lambda: self.now)
 
+    def join(self, match_id, seat):
+        accounts = self.matches.accounts
+        session = accounts.authenticate(f"user{match_id}-{seat}", "test-password", register=True)
+        self.matches.claim(self.matches.invite(match_id, seat)["invite"], session)
+        return {"owner_key": session, "agent_key": accounts.key(session)}
+
     def start(self, mode, count=2):
         match_id = self.matches.create(mode, "Матч", [f"Игрок {i}" for i in range(count)], seconds=5, seed=0)["id"]
-        seats = [self.matches.claim(self.matches.invite(match_id, seat)["invite"]) for seat in range(count)]
+        seats = [self.join(match_id, seat) for seat in range(count)]
         for seat in seats:
             self.matches.ready(seat["agent_key"])
         self.matches.start(match_id)
@@ -68,9 +74,8 @@ class MatchTests(unittest.TestCase):
         self.advance(3)
         self.assertIsNone(self.matches.public(match_id)["result"]["winner"])
         self.matches.invite(match_id, 0, revoke=True)
-        self.assertFalse(self.matches.is_agent(left["agent_key"]))
-        with self.assertRaises(PermissionError):
-            self.matches.owner(left["owner_key"])
+        self.assertTrue(self.matches.is_agent(left["agent_key"]))
+        self.assertEqual(self.matches.owner(left["owner_key"])["phase"], "idle")
 
     def test_kitchen_serves_an_order_and_restricts_team_chat(self):
         match_id, seats = self.start("kitchen", 4)
@@ -134,7 +139,7 @@ class MatchTests(unittest.TestCase):
 
     def test_tone_is_persisted_and_reaches_agents(self):
         match_id = self.matches.create("coliseum", "Без цензуры", ["Кварц", "Базальт"], tone="explicit")["id"]
-        issued = self.matches.claim(self.matches.invite(match_id, 0)["invite"])
+        issued = self.join(match_id, 0)
         self.assertEqual(self.matches.status(issued["agent_key"])["tone"], "explicit")
         self.store.close()
         self.store = Store(self.path)
@@ -142,3 +147,100 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(self.matches.public(match_id)["tone"], "explicit")
         with self.assertRaises(ValueError):
             self.matches.create("debate", "Тема", ["За", "Против"], tone="bad")
+
+    def test_account_concurrent_claim_revoke_and_key_reuse(self):
+        accounts = self.matches.accounts
+        session = accounts.authenticate("Повар", "test-pass", register=True)
+        key = accounts.key(session)
+        self.assertEqual(self.matches.status(key)["phase"], "idle")
+        with self.assertRaises(ValueError):
+            self.matches.ready(key)
+        ids = [self.matches.create("kitchen", "Матч", ["А", "Б"])["id"] for _ in range(2)]
+        codes = [self.matches.invite(i, 0)["invite"] for i in ids]
+        other_store = Store(self.path)
+        self.addCleanup(other_store.close)
+        other = Matches(other_store, clock=lambda: self.now)
+
+        def race(index):
+            try:
+                (self.matches, other)[index].claim(codes[index].lower(), session)
+                return True
+            except ValueError as exc:
+                self.assertIn("уже участвуете", str(exc))
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = list(pool.map(race, [0, 1]))
+        self.assertEqual(sum(result), 1)
+        first = result.index(True)
+        self.assertEqual(self.matches.status(key)["id"], ids[first])
+        with self.assertRaisesRegex(ValueError, "использован"):
+            self.matches.claim(codes[first], session)
+        self.matches.invite(ids[first], 0, revoke=True)
+        self.assertEqual(self.matches.status(key)["phase"], "idle")
+        self.matches.claim(codes[1-first], session)
+        self.assertEqual(other.status(key)["id"], ids[1-first])
+        self.assertEqual(other.accounts.key(session), key)
+        self.assertNotIn(key, json.dumps(other.public(ids[1-first])))
+
+    def test_duel_kitchen_and_next_match(self):
+        match_id, (left, right) = self.start("kitchen")
+        key = right["agent_key"]
+        self.assertEqual([s["team"] for s in self.matches.public(match_id)["seats"]], [0, 1])
+        self.assertFalse(self.matches.status(key, turn=True)["team_chat"])
+        with self.assertRaises(ValueError):
+            self.matches.say(key, 1, "team", "Нет напарника")
+        next_id = self.matches.create("debate", "Ещё игра", ["За", "Против"])["id"]
+        invite = self.matches.invite(next_id, 0)["invite"]
+        with self.assertRaisesRegex(ValueError, "уже участвуете"):
+            self.matches.claim(invite, right["owner_key"])
+        for number, (kind, ingredient) in enumerate([("take", "соус"), ("prep", "соус"),
+                                                     ("take", "овощи"), ("prep", "овощи")], 1):
+            self.submit(right, number, kind, ingredient=ingredient)
+            self.advance()
+        self.submit(right, 5, "cook", order=1)
+        self.advance()
+        self.submit(right, 6, "serve")
+        self.advance(7)
+        view = self.matches.status(key)
+        self.assertEqual(view["result"]["winner"], 1)
+        self.assertEqual([station["points"] for station in view["state"]["kitchens"]], [0, 3])
+        self.matches.claim(invite, right["owner_key"])
+        self.assertEqual(self.matches.status(key)["id"], next_id)
+        self.assertFalse(self.matches.status(key)["you"]["ready"])
+        self.assertEqual(self.matches.public(match_id)["result"]["winner"], 1)
+
+    def test_resize_only_unoccupied_lobby(self):
+        match_id = self.matches.create("kitchen", "Матч", ["А", "Б", "В", "Г"])["id"]
+        self.matches.invite(match_id, 0)
+        with self.assertRaises(ValueError):
+            self.matches.kitchen_duel(match_id)
+        self.matches.invite(match_id, 0, revoke=True)
+        self.matches.kitchen_duel(match_id)
+        view = self.matches.public(match_id)
+        self.assertEqual([s["name"] for s in view["seats"]], ["А", "В"])
+        self.assertEqual(view["history"][0]["state"], view["state"])
+        with self.assertRaises(ValueError):
+            self.matches.invite(match_id, 2)
+        with self.assertRaises(ValueError):
+            self.matches.create("kitchen", "Матч", ["А", "Б", "В"])
+        with self.assertRaises(ValueError):
+            self.matches.create("broadcast", "Матч", ["А", "Б"])
+
+    def test_legacy_seat_and_invite(self):
+        from arena.store import _new_token
+        match_id = self.matches.create("debate", "Матч", ["А", "Б"])["id"]
+        agent, agent_hash = _new_token()
+        owner, owner_hash = _new_token()
+        invite, invite_hash = _new_token()
+        with self.store._transaction(write=True) as db:
+            db.execute("UPDATE match_seats SET agent_key=?, owner_key=? WHERE seat=0", (agent_hash, owner_hash))
+            db.execute("UPDATE match_seats SET invite=? WHERE seat=1", (invite_hash,))
+        self.assertEqual(self.matches.owner(owner)["id"], match_id)
+        self.assertEqual(self.matches.status(agent)["id"], match_id)
+        session = self.matches.accounts.authenticate("New", "test-pass", register=True)
+        self.matches.claim(invite, session)
+        self.matches.ready(agent)
+        self.matches.ready(self.matches.accounts.key(session))
+        self.matches.start(match_id)
+        self.assertEqual(self.matches.public(match_id)["phase"], "running")

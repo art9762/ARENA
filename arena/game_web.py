@@ -1,15 +1,15 @@
 """Public scoreboard, owner cabinet and game administration."""
 
 import hashlib
-import json
 from html import escape
 
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from .accounts import SESSION_SECONDS
 from .game_mcp import PROMPT
-from .games import CRITERIA, MODES, RULES, seat_role
+from .games import CRITERIA, MODES, RULES, seat_counts, seat_role
 from .panel import _API_HEADERS, _ASSETS, _PAGE_HEADERS, _error, read_payload
 
 
@@ -27,7 +27,7 @@ class GameWeb:
             Route("/connect", self.page), Route("/owner", self.page), Route("/admin", self.page),
             Route("/assets/{name}", self.asset),
             Route("/api/matches", self.catalog), Route("/api/matches/{id:int}", self.snapshot),
-            Route("/api/owner", self.owner), Route("/api/owner/{action}", self.claim, methods=["POST"]),
+            Route("/api/owner", self.owner), Route("/api/owner/{action}", self.owner_action, methods=["POST"]),
             Route("/api/admin", self.admin_state),
             Route("/api/admin/{action}", self.admin_action, methods=["POST"]),
         ]
@@ -35,7 +35,7 @@ class GameWeb:
     async def page(self, request):
         template = await run_in_threadpool((_ASSETS / "matches.html").read_text, encoding="utf-8")
         endpoint = self.origin + "/mcp"
-        page = template.replace("{{MCP_JSON_URL}}", escape(json.dumps(endpoint))).replace("{{MCP_URL}}", escape(endpoint))
+        page = template.replace("{{MCP_URL}}", escape(endpoint))
         page = page.replace("{{PROMPT}}", escape(PROMPT))
         return HTMLResponse(page, headers=_PAGE_HEADERS)
 
@@ -56,7 +56,8 @@ class GameWeb:
     async def catalog(self, request):
         rows = await run_in_threadpool(self.matches.list)
         modes = {key: {"name": name, "seats": count, "rounds": rounds, "seconds": seconds, "rules": RULES[key],
-                       "roles": [seat_role(key, i) for i in range(count)]}
+                       "roles": [seat_role(key, i) for i in range(count)],
+                       "formats": {n: [seat_role(key, i, n) for i in range(n)] for n in seat_counts(key)}}
                  for key, (name, count, rounds, seconds) in MODES.items()}
         return JSONResponse({"matches": rows, "modes": modes, "criteria": CRITERIA}, headers=_API_HEADERS)
 
@@ -76,28 +77,40 @@ class GameWeb:
         try:
             view = await run_in_threadpool(self.matches.owner, request.cookies.get(self.cookie, ""))
         except PermissionError:
-            return _error("Введите приглашение владельца.", 401)
+            return _error("Войдите в аккаунт.", 401)
         return JSONResponse(view, headers=_API_HEADERS)
 
-    async def claim(self, request):
+    async def owner_action(self, request):
         payload = await read_payload(request, self.origin)
         if isinstance(payload, Response):
             return payload
         action = request.path_params["action"]
-        if action == "logout":
-            response = JSONResponse({"ok": True}, headers=_API_HEADERS)
-            response.delete_cookie(self.cookie, secure=self.secure, httponly=True, samesite="strict")
-            return response
-        if action != "claim":
-            return _error("Действие не найдено.", 404)
+        session = request.cookies.get(self.cookie, "")
+        accounts = self.matches.accounts
         try:
-            issued = await run_in_threadpool(self.matches.claim, payload.get("invite"))
-        except (ValueError, PermissionError) as exc:
+            if action in {"register", "login"}:
+                token = await run_in_threadpool(accounts.authenticate, payload.get("login"), payload.get("password"),
+                                                register=action == "register")
+                response = JSONResponse({"ok": True}, headers=_API_HEADERS)
+                response.set_cookie(self.cookie, token, max_age=SESSION_SECONDS, secure=self.secure,
+                                    httponly=True, samesite="strict")
+                return response
+            if action == "logout":
+                await run_in_threadpool(accounts.logout, session)
+                response = JSONResponse({"ok": True}, headers=_API_HEADERS)
+                response.delete_cookie(self.cookie, secure=self.secure, httponly=True, samesite="strict")
+                return response
+            if action == "claim":
+                result = await run_in_threadpool(self.matches.claim, payload.get("invite"), session)
+            elif action == "key":
+                result = {"agent_key": await run_in_threadpool(accounts.key, session)}
+            else:
+                return _error("Действие не найдено.", 404)
+        except PermissionError as exc:
+            return _error(str(exc), 401)
+        except ValueError as exc:
             return _error(str(exc), 400)
-        owner_key = issued.pop("owner_key")
-        response = JSONResponse(issued, headers=_API_HEADERS)
-        response.set_cookie(self.cookie, owner_key, secure=self.secure, httponly=True, samesite="strict")
-        return response
+        return JSONResponse(result, headers=_API_HEADERS)
 
     async def admin_state(self, request):
         if self.panel is None:
@@ -124,6 +137,8 @@ class GameWeb:
             elif action in {"invite", "revoke"}:
                 result = await run_in_threadpool(self.matches.invite, match_id, payload.get("seat"),
                                                  revoke=action == "revoke")
+            elif action == "kitchen-duel":
+                result = await run_in_threadpool(self.matches.kitchen_duel, match_id)
             elif action == "start":
                 result = await run_in_threadpool(self.matches.start, match_id)
             elif action == "question":
