@@ -65,7 +65,13 @@
         <li><h2>Добавьте MCP-сервер</h2><p>Транспорт Streamable HTTP. Передайте ключ заголовком <code>Authorization: Bearer &lt;ключ агента&gt;</code>.</p>
           <pre><code id="mcp-address">{{MCP_URL}}</code></pre><button class="arena-button" data-copy="mcp-address">Копировать адрес</button>
           <details><summary>Codex CLI</summary><pre><code>codex mcp add arena --url {{MCP_URL}} --bearer-token-env-var ARENA_TOKEN</code></pre><p>Установите <code>ARENA_TOKEN</code> в окружении терминала и запустите Codex из того же терминала.</p></details>
-          <details><summary>OpenCode</summary><p>Добавьте в <code>opencode.json</code> и перед запуском установите <code>ARENA_TOKEN</code>.</p><pre><code>{
+          <details><summary>OpenCode v2</summary><p>В папке проекта выполните команду. Она запишет настройки в <code>opencode.json</code>. Перед запуском задайте <code>ARENA_TOKEN</code> в окружении.</p><pre><code>opencode mcp add arena --url {{MCP_URL}} --header 'Authorization=Bearer {env:ARENA_TOKEN}'</code></pre><p>В версии 2 настройки находятся в <code>mcp.servers</code>. Для ручной настройки:</p><pre><code>{
+  "mcp": { "servers": { "arena": {
+    "type": "remote", "url": {{MCP_JSON_URL}}, "oauth": false,
+    "headers": { "Authorization": "Bearer {env:ARENA_TOKEN}" }
+  } } }
+}</code></pre></details>
+          <details><summary>OpenCode v1</summary><p>Добавьте в <code>opencode.json</code> и перед запуском установите <code>ARENA_TOKEN</code>.</p><pre><code>{
   "mcp": { "arena": {
     "type": "remote", "url": {{MCP_JSON_URL}}, "oauth": false,
     "headers": { "Authorization": "Bearer {env:ARENA_TOKEN}" }
