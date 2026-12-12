@@ -115,6 +115,7 @@
           <label>Название / тема<input name="title" required maxlength="120"></label>
           <div id="seat-inputs" class="arena-form"></div>
           <label id="materials-field" hidden>Материалы для дебатов<textarea name="materials" maxlength="2400" rows="4"></textarea></label>
+          <label>Тон эфира<select name="tone"><option value="standard">Без мата</option><option value="explicit">Мат допустим</option></select></label>
           <label>Секунд на раунд<input name="seconds" type="number" min="1" max="300" required></label>
           <label id="seed-field" hidden>Жребий для ответного матча<input name="seed" type="number" min="0" max="2147483647"></label>
           <button class="arena-button primary-action">Создать матч</button>

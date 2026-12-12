@@ -230,7 +230,7 @@ function drawMatch() {
   const number = frame?.round ?? match.round;
   document.title = `${match.title} — ARENA`;
   $("match-title").textContent = match.title;
-  $("match-mode").textContent = modes[match.mode].name;
+  $("match-mode").textContent = modes[match.mode].name + (match.tone === "explicit" ? " · Мат допустим" : "");
   $("match-phase").textContent = phaseText[match.phase];
   $("round-label").textContent = number ? `Раунд ${number} / ${match.max_rounds}` : "Стартовое состояние";
   if (match.mode === "coliseum" && match.phase === "running") {
@@ -391,6 +391,13 @@ function selectMode() {
 async function adminAction(action, value) { return (await api(`/api/admin/${action}`, value)).value; }
 
 function adminSession(signedIn, message = "") {
+  if (!signedIn) {
+    adminGeneration += 1;
+    adminView = undefined;
+    clearInvite();
+    $("judge-form").reset();
+    $("transcript").replaceChildren();
+  }
   $("admin-login").hidden = signedIn || Boolean(message);
   $("admin-controls").hidden = !signedIn;
   $("admin-logout").hidden = !signedIn;
@@ -435,7 +442,7 @@ async function loadAdminMatch() {
   $("admin-detail").hidden = !id;
   if (!id) { adminView = undefined; return; }
   const { value: match } = await api(`/api/matches/${id}`);
-  if (generation !== adminGeneration) return;
+  if (generation !== adminGeneration || $("admin-controls").hidden) return;
   const previous = adminView;
   adminView = match;
   $("admin-match-link").href = `/matches/${id}`;
@@ -477,7 +484,12 @@ async function loadAdminMatch() {
   }
   $("judge-form").hidden = match.phase !== "judging";
   if (match.phase === "judging" && (previous?.id !== id || previous?.phase !== "judging")) {
-    const transcript = await adminAction("transcript", { id });
+    let transcript;
+    try { transcript = await adminAction("transcript", { id }); }
+    catch (error) {
+      if (adminView === match) adminView = undefined;
+      throw error;
+    }
     if (Number(select.value) !== id) return;
     $("transcript").replaceChildren(node("h3", transcript.title), node("p", transcript.materials, "preserve"),
       ...transcript.speeches.map((speech) => node("p", `${transcript.sides[speech.seat]} / ${speech.round} — ${speech.text}`, "preserve")));
@@ -521,7 +533,7 @@ async function adminPage() {
   form("create-form", "admin-status", async (target) => {
     const values = target.elements;
     const mode = values.mode.value;
-    const match = await adminAction("create", { mode, title: values.title.value, seconds: Number(values.seconds.value),
+    const match = await adminAction("create", { mode, title: values.title.value, seconds: Number(values.seconds.value), tone: values.tone.value,
       materials: mode === "debate" ? values.materials.value : "",
       seed: mode === "broadcast" && values.seed.value ? Number(values.seed.value) : null,
       names: modes[mode].roles.map((_, index) => values[`seat-${index}`].value) });

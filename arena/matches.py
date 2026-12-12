@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS matches (
     mode TEXT NOT NULL,
     title TEXT NOT NULL,
     materials TEXT NOT NULL,
+    tone TEXT NOT NULL DEFAULT 'standard',
     seed INTEGER NOT NULL,
     seconds INTEGER NOT NULL,
     phase TEXT NOT NULL DEFAULT 'lobby',
@@ -142,6 +143,7 @@ def _public(db, match):
                   submitted=row["seat"] in submitted) for row in _seats(db, match)]
     mode = match["mode"]
     return {**_summary(match), "seed": match["seed"], "seats": seats, "rules": games.RULES[mode],
+            "tone": match["tone"],
             "max_rounds": games.MODES[mode][2], "state": json.loads(match["state"]),
             "initiative": games.initiative(match["seed"], number) if number else None,
             "history": _history(db, match_id), "question": _question(db, match_id, number),
@@ -188,10 +190,14 @@ class Matches:
             # executescript commits implicitly. Execute each DDL statement inside the writer transaction.
             for statement in filter(str.strip, SCHEMA.split(";")):
                 db.execute(statement)
+            if "tone" not in {row["name"] for row in db.execute("PRAGMA table_info(matches)")}:
+                db.execute("ALTER TABLE matches ADD COLUMN tone TEXT NOT NULL DEFAULT 'standard'")
 
-    def create(self, mode, title, names, *, materials="", seconds=None, seed=None):
+    def create(self, mode, title, names, *, materials="", seconds=None, seed=None, tone="standard"):
         if not isinstance(mode, str) or mode not in games.MODES:
             raise ValueError("Выберите дисциплину.")
+        if tone not in ("standard", "explicit"):
+            raise ValueError("Выберите тон эфира.")
         _, count, _, default_seconds = games.MODES[mode]
         title = _text(title, "Название", 120, single_line=True)
         materials = _text(materials, "Материалы", 2400, single_line=False) if materials != "" else ""
@@ -204,8 +210,8 @@ class Matches:
         seed = secrets.randbelow(2**31) if seed is None else _integer(seed, "жребий", 0, 2**31 - 1)
         with self.store._transaction(write=True) as db:
             state = games.initial_state(mode, seed)
-            match_id = db.execute("INSERT INTO matches(mode,title,materials,seed,seconds,state) VALUES (?,?,?,?,?,?)",
-                                  (mode, title, materials, seed, seconds, json.dumps(state))).lastrowid
+            match_id = db.execute("INSERT INTO matches(mode,title,materials,seed,seconds,state,tone) VALUES (?,?,?,?,?,?,?)",
+                                  (mode, title, materials, seed, seconds, json.dumps(state), tone)).lastrowid
             db.executemany("INSERT INTO match_seats(match_id,seat,name) VALUES (?,?,?)",
                            [(match_id, seat, name) for seat, name in enumerate(names)])
             _record(db, match_id, 0, state, [])

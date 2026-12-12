@@ -131,3 +131,14 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(result["verdict"][1][0]["score"], 1)
         with self.assertRaises(ValueError):
             self.matches.judge(match_id, scores)
+
+    def test_tone_is_persisted_and_reaches_agents(self):
+        match_id = self.matches.create("coliseum", "Без цензуры", ["Кварц", "Базальт"], tone="explicit")["id"]
+        issued = self.matches.claim(self.matches.invite(match_id, 0)["invite"])
+        self.assertEqual(self.matches.status(issued["agent_key"])["tone"], "explicit")
+        self.store.close()
+        self.store = Store(self.path)
+        self.matches = Matches(self.store)
+        self.assertEqual(self.matches.public(match_id)["tone"], "explicit")
+        with self.assertRaises(ValueError):
+            self.matches.create("debate", "Тема", ["За", "Против"], tone="bad")

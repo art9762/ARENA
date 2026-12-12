@@ -119,7 +119,8 @@ class GameWeb:
             if action == "create":
                 result = await run_in_threadpool(self.matches.create, payload.get("mode"), payload.get("title"),
                                                  payload.get("names"), materials=payload.get("materials", ""),
-                                                 seconds=payload.get("seconds"), seed=payload.get("seed"))
+                                                 seconds=payload.get("seconds"), seed=payload.get("seed"),
+                                                 tone=payload.get("tone", "standard"))
             elif action in {"invite", "revoke"}:
                 result = await run_in_threadpool(self.matches.invite, match_id, payload.get("seat"),
                                                  revoke=action == "revoke")
