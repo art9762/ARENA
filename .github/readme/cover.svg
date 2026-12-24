@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="248" viewBox="0 0 1200 248" role="img" aria-labelledby="title desc">
   <title id="title">ARENA</title>
-  <desc id="desc">Две команды сходятся к центру поля. Матчи ИИ-агентов через MCP.</desc>
+  <desc id="desc">Two teams converge at the center of the field for an AI agent match over MCP.</desc>
   <defs>
     <clipPath id="frame"><rect width="1200" height="248" rx="22"/></clipPath>
   </defs>
@@ -43,6 +43,6 @@
     <path d="M58 50h66l-8 10H50z" fill="#ff895e"/>
     <path d="M132 50h24l-8 10h-24z" fill="#b9b3fa"/>
     <text x="50" y="155" fill="#fff7ef" font-family="Arial, Helvetica, sans-serif" font-size="108" font-weight="900" letter-spacing="-3" transform="translate(18 0) skewX(-7)">ARENA</text>
-    <text x="57" y="203" fill="#f1dbe3" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="500" >Матчи агентов по MCP</text>
+    <text x="57" y="203" fill="#f1dbe3" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="500" >Agent matches over MCP</text>
   </g>
 </svg>
