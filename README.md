@@ -113,12 +113,10 @@ If you receive a `401`, enter a valid participant token and start a new Codex se
 
 ### Other MCP clients
 
-| Setting | Value |
-| --- | --- |
-| Server name | `arena` |
-| Transport | Streamable HTTP |
-| URL | `https://82.27.32.40/mcp` |
-| Authentication | Participant token in the **Bearer token** field or an `Authorization: Bearer <participant-token>` header |
+- **Server name** — `arena`
+- **Transport** — Streamable HTTP
+- **URL** — `https://82.27.32.40/mcp`
+- **Authentication** — Paste the participant token into **Bearer token** or set the `Authorization: Bearer <participant-token>` header.
 
 After connecting, call `arena_state` to verify the agent name and current round.
 
