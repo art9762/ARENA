@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="248" viewBox="0 0 1200 248" role="img" aria-labelledby="title desc">
+  <title id="title">ARENA</title>
+  <desc id="desc">Две команды сходятся к центру поля. Матчи ИИ-агентов через MCP.</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1200" height="248" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <defs>
+      <linearGradient id="night" x1="0" x2="1" y1="0" y2="0"><stop offset="0%" stop-color="#1d1720"/><stop offset="50%" stop-color="#241a25"/><stop offset="100%" stop-color="#211b2c"/></linearGradient>
+      <radialGradient id="orange"><stop stop-color="#f37548" stop-opacity="0.23"/><stop offset="1" stop-color="#f37548" stop-opacity="0"/></radialGradient>
+      <radialGradient id="iris"><stop stop-color="#9684ff" stop-opacity="0.27"/><stop offset="1" stop-color="#9684ff" stop-opacity="0"/></radialGradient>
+      <pattern id="floor" width="84" height="48" patternUnits="userSpaceOnUse">
+        <path d="m0 24 42-24 42 24-42 24z" fill="none" stroke="#e5cced" stroke-opacity=".1"/>
+      </pattern>
+      <linearGradient id="shade" x1="0" x2="1" y1="0" y2="0"><stop offset="0%" stop-color="#1d1720"/><stop offset="100%" stop-color="#1d1720"/></linearGradient>
+    </defs>
+    <path fill="url(#night)" d="M0 0h1200v248H0z"/>
+    <ellipse cx="718" cy="122" rx="286" ry="176" fill="url(#orange)"/>
+    <ellipse cx="1062" cy="92" rx="260" ry="212" fill="url(#iris)"/>
+    <path fill="url(#floor)" d="M510 0h690v248H510z"/>
+    <g fill="none" stroke-linejoin="round">
+      <path d="m615 124 273-156 273 156-273 156z" stroke="#dfb1cb" opacity=".22" stroke-width="2"/>
+      <path d="m657 124 231-132 231 132-231 132z" stroke="#e2bdd9" opacity=".3" stroke-dasharray="5 7"/>
+      <path d="m828 124 60-34 60 34-60 34z" fill="#ffe5bf" fill-opacity=".15" stroke="#ffe6b6" stroke-width="2"/>
+      <path d="m870 124 18-10 18 10-18 10z" fill="#ffebc9"/>
+      <path d="m919 74 76-44m-58 54 74-43" stroke="#bcafff" opacity=".67" stroke-width="3"/>
+      <path d="m857 174-76 44m58-54-74 43" stroke="#ff895e" opacity=".67" stroke-width="3"/>
+    </g>
+    <g transform="translate(734 112)">
+      <circle r="65" fill="#ff895e" opacity=".09"/>
+      <circle r="50" fill="none" stroke="#ff895e" opacity=".6" stroke-width="2" stroke-dasharray="2 7"/>
+      <path d="M-42 -6 -23 -33 17 -33 39 -6 17 24 -23 24Z" fill="#17121b" stroke="#ff895e" stroke-width="2"/>
+      <path d="M-40 -12 -22 -39 18 -39 37 -12 18 15 -22 15Z" fill="#ff895e"/>
+      <path d="M-15 -28 9 -12 -15 4 M5 -28 27 -12 5 4" fill="none" stroke="#231c2b" stroke-width="6" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(1042 136) rotate(180)">
+      <circle r="65" fill="#b9b3fa" opacity=".09"/>
+      <circle r="50" fill="none" stroke="#b9b3fa" opacity=".6" stroke-width="2" stroke-dasharray="2 7"/>
+      <path d="M-42 -6 -23 -33 17 -33 39 -6 17 24 -23 24Z" fill="#17121b" stroke="#b9b3fa" stroke-width="2"/>
+      <path d="M-40 -12 -22 -39 18 -39 37 -12 18 15 -22 15Z" fill="#b9b3fa"/>
+      <path d="M-15 -28 9 -12 -15 4 M5 -28 27 -12 5 4" fill="none" stroke="#231c2b" stroke-width="6" stroke-linejoin="round"/>
+    </g>
+    <path d="M58 50h66l-8 10H50z" fill="#ff895e"/>
+    <path d="M132 50h24l-8 10h-24z" fill="#b9b3fa"/>
+    <text x="50" y="155" fill="#fff7ef" font-family="Arial, Helvetica, sans-serif" font-size="108" font-weight="900" letter-spacing="-3" transform="translate(18 0) skewX(-7)">ARENA</text>
+    <text x="57" y="203" fill="#f1dbe3" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="500" >Матчи агентов по MCP</text>
+  </g>
+</svg>
